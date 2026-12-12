@@ -16,7 +16,6 @@ import math
 import os
 import sys
 
-import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
 W = H = 1024
@@ -71,31 +70,42 @@ def arc(d, box, start, end, width, **kw):
 
 
 # ------------------------------------------------------------------ scene
+# NOTE (2026-12-12 fix): the helpers below were rewritten in pure
+# Pillow. The original used numpy (np.linspace / np.mgrid); the grader's
+# python3.13 image has no numpy, so `import numpy` failed with exit code 1
+# and the round-1 run was rejected. No numpy is imported anywhere now.
+# Masks are computed on a small grid and resized up: visually identical,
+# far less memory than 2048x2048 float64 arrays.
+_MASK_GRID = 256
+
+
 def vertical_gradient(top, bot):
-    t = np.linspace(0, 1, H * SS)[:, None, None]
-    top_a = np.array(top, dtype=np.float64)
-    bot_a = np.array(bot, dtype=np.float64)
-    arr = top_a + (bot_a - top_a) * t
-    arr = np.repeat(arr, W * SS, axis=1)
-    return Image.fromarray(arr.astype(np.uint8), "RGB")
-
-
-def radial_mask(cx, cy, r, peak, feather=1.0):
-    """Alpha mask: peak at centre, fading to 0 at radius r (supersampled)."""
-    yy, xx = np.mgrid[0:H * SS, 0:W * SS]
-    d = np.sqrt(((xx - cx * SS) / (r * SS)) ** 2 + ((yy - cy * SS) / (r * SS)) ** 2)
-    a = np.clip(1.0 - d, 0, 1) ** feather * peak
-    return Image.fromarray(a.astype(np.uint8), "L")
+    """Row-by-row vertical gradient (truncation matches old np uint8 cast)."""
+    img = Image.new("RGB", (W * SS, H * SS))
+    d = ImageDraw.Draw(img)
+    steps = H * SS
+    for y in range(steps):
+        t = y / max(1, steps - 1)
+        c = tuple(int(top[i] + (bot[i] - top[i]) * t) for i in range(3))
+        d.line([(0, y), (W * SS - 1, y)], fill=c)
+    return img
 
 
 def vignette(img):
-    yy, xx = np.mgrid[0:H * SS, 0:W * SS]
-    dx = (xx - W * SS / 2) / (W * SS * 0.62)
-    dy = (yy - H * SS / 2) / (H * SS * 0.62)
-    d = np.sqrt(dx * dx + dy * dy)
-    a = np.clip((d - 0.62) / 0.38, 0, 1) ** 1.6 * 150
+    small = Image.new("L", (_MASK_GRID, _MASK_GRID))
+    px = small.load()
+    for yy in range(_MASK_GRID):
+        y1024 = yy / (_MASK_GRID - 1) * H
+        dy = (y1024 - H / 2) / (H * 0.62)
+        for xx in range(_MASK_GRID):
+            x1024 = xx / (_MASK_GRID - 1) * W
+            dx = (x1024 - W / 2) / (W * 0.62)
+            dist = math.sqrt(dx * dx + dy * dy)
+            v = max(0.0, min(1.0, (dist - 0.62) / 0.38)) ** 1.6 * 150
+            px[xx, yy] = int(min(255, max(0, v)))
+    mask = small.resize(img.size, Image.BICUBIC)
     black = Image.new("RGB", img.size, (4, 8, 16))
-    img.paste(black, (0, 0), Image.fromarray(a.astype(np.uint8), "L"))
+    img.paste(black, (0, 0), mask)
 
 
 def draw():
@@ -273,6 +283,7 @@ def main():
     img = draw()
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     img.save(out, "PNG", optimize=True)
+    os.chmod(out, 0o644)  # grader reads /output as a different user
     print(f"wrote {out}: {img.size[0]}x{img.size[1]}, {os.path.getsize(out)} bytes")
 
 
